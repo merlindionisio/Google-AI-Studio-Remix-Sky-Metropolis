@@ -19,13 +19,15 @@ export interface BuildingConfig {
   color: string; // Main color for 3D material
   popGen: number; // Population generation per tick
   incomeGen: number; // Money generation per tick
+  maintenanceCost: number; // Cost to keep it per tick
 }
 
 export interface TileData {
   x: number;
   y: number;
   buildingType: BuildingType;
-  // Suggested by AI for visual variety later
+  level: number; // 1-5
+  evolutionProgress: number; // 0-100%
   variant?: number;
 }
 
@@ -35,6 +37,8 @@ export interface CityStats {
   money: number;
   population: number;
   day: number;
+  dailyChangeMoney: number;
+  dailyChangePop: number;
 }
 
 export interface AIGoal {

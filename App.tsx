@@ -8,21 +8,21 @@ import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY } from './constants';
 import IsoMap from './components/IsoMap';
 import UIOverlay from './components/UIOverlay';
 import StartScreen from './components/StartScreen';
-import { generateCityGoal, generateNewsEvent } from './services/geminiService';
+import { generateCityGoal, generateNewsEvent, getRandomTip } from './services/geminiService';
+import { soundService } from './services/SoundService';
 
 // Initialize empty grid with island shape generation for 3D visual interest
 const createInitialGrid = (): Grid => {
   const grid: Grid = [];
-  const center = GRID_SIZE / 2;
-  // const radius = GRID_SIZE / 2 - 1;
-
   for (let y = 0; y < GRID_SIZE; y++) {
     const row: TileData[] = [];
     for (let x = 0; x < GRID_SIZE; x++) {
-      // Simple circle crop for island look
-      const dist = Math.sqrt((x-center)*(x-center) + (y-center)*(y-center));
-      
-      row.push({ x, y, buildingType: BuildingType.None });
+      row.push({ 
+        x, y, 
+        buildingType: BuildingType.None, 
+        level: 1, 
+        evolutionProgress: 0 
+      });
     }
     grid.push(row);
   }
@@ -32,22 +32,31 @@ const createInitialGrid = (): Grid => {
 function App() {
   // --- Game State ---
   const [gameStarted, setGameStarted] = useState(false);
+  const [gameSpeed, setGameSpeed] = useState(1);
   const [aiEnabled, setAiEnabled] = useState(true);
 
   const [grid, setGrid] = useState<Grid>(createInitialGrid);
-  const [stats, setStats] = useState<CityStats>({ money: INITIAL_MONEY, population: 0, day: 1 });
+  const [stats, setStats] = useState<CityStats>({ 
+    money: INITIAL_MONEY, 
+    population: 0, 
+    day: 1, 
+    dailyChangeMoney: 0, 
+    dailyChangePop: 0 
+  });
   const [selectedTool, setSelectedTool] = useState<BuildingType>(BuildingType.Road);
   
-  // --- AI State ---
+  // --- AI & Advisor State ---
   const [currentGoal, setCurrentGoal] = useState<AIGoal | null>(null);
   const [isGeneratingGoal, setIsGeneratingGoal] = useState(false);
   const [newsFeed, setNewsFeed] = useState<NewsItem[]>([]);
+  const [advisorTip, setAdvisorTip] = useState<string>("");
   
   // Refs for accessing state inside intervals without dependencies
   const gridRef = useRef(grid);
   const statsRef = useRef(stats);
   const goalRef = useRef(currentGoal);
   const aiEnabledRef = useRef(aiEnabled);
+  const lastAiCallRef = useRef<number>(0);
 
   // Sync refs
   useEffect(() => { gridRef.current = grid; }, [grid]);
@@ -63,36 +72,55 @@ function App() {
 
   const fetchNewGoal = useCallback(async () => {
     if (isGeneratingGoal || !aiEnabledRef.current) return;
+    
+    // Minimum 10s between any AI calls
+    if (Date.now() - lastAiCallRef.current < 10000) return;
+
     setIsGeneratingGoal(true);
+    lastAiCallRef.current = Date.now();
+    
     // Short delay for visual effect
     await new Promise(r => setTimeout(r, 500));
     
-    const newGoal = await generateCityGoal(statsRef.current, gridRef.current);
-    if (newGoal) {
-      setCurrentGoal(newGoal);
-    } else {
-      // Retry soon if failed, but only if AI still enabled
-      if(aiEnabledRef.current) setTimeout(fetchNewGoal, 5000);
+    try {
+      const newGoal = await generateCityGoal(statsRef.current, gridRef.current);
+      if (newGoal) {
+        setCurrentGoal(newGoal);
+        setAdvisorTip(getRandomTip());
+      }
+    } catch (error) {
+      console.error("Goal update error:", error);
+    } finally {
+      setIsGeneratingGoal(false);
     }
-    setIsGeneratingGoal(false);
-  }, [isGeneratingGoal]); 
+  }, [addNewsItem]); 
 
   const fetchNews = useCallback(async () => {
-    // chance to fetch news per tick
-    if (!aiEnabledRef.current || Math.random() > 0.15) return; 
-    const news = await generateNewsEvent(statsRef.current, null);
-    if (news) addNewsItem(news);
+    if (!aiEnabledRef.current) return;
+    
+    // News should be rare.
+    if (Math.random() > 0.05) return; 
+    
+    try {
+      const news = await generateNewsEvent(statsRef.current, gridRef.current);
+      if (news) addNewsItem(news);
+    } catch (error) {
+       console.error("News event error:", error);
+    }
   }, [addNewsItem]);
 
 
   // --- Initial Setup ---
   useEffect(() => {
     if (!gameStarted) return;
+    
+    soundService.init();
+    soundService.startBGM();
 
     addNewsItem({ id: Date.now().toString(), text: "Welcome to SkyMetropolis. Terrain generation complete.", type: 'positive' });
+    setAdvisorTip(getRandomTip());
     
     if (aiEnabled) {
-      // @google/genai-api-key-fix: The API key's availability is a hard requirement and should not be checked in the UI.
       fetchNewGoal();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,34 +132,85 @@ function App() {
     if (!gameStarted) return;
 
     const intervalId = setInterval(() => {
-      // 1. Calculate income/pop gen
+      // 1. Calculate income/pop gen and evolution
       let dailyIncome = 0;
+      let dailyMaintenance = 0;
       let dailyPopGrowth = 0;
       let buildingCounts: Record<string, number> = {};
+      let maxPop = 0;
 
-      gridRef.current.flat().forEach(tile => {
+      const levelMultipliers = [0, 1, 4, 20, 100, 480];
+
+      const evolvedGrid = gridRef.current.map((row, y) => row.map((tile, x) => {
         if (tile.buildingType !== BuildingType.None) {
           const config = BUILDINGS[tile.buildingType];
-          dailyIncome += config.incomeGen;
-          dailyPopGrowth += config.popGen;
+          const mult = levelMultipliers[tile.level] || 1;
+          
+          dailyIncome += config.incomeGen * mult;
+          // Maintenance scales with level but less than income
+          dailyMaintenance += config.maintenanceCost * (1 + (tile.level - 1) * 2); 
+          dailyPopGrowth += config.popGen * (mult * 0.1); // Slow growth towards cap
           buildingCounts[tile.buildingType] = (buildingCounts[tile.buildingType] || 0) + 1;
-        }
-      });
+          
+          if (tile.buildingType === BuildingType.Residential) {
+            maxPop += config.popGen * mult;
+          }
 
-      // Cap population growth by residential count just for some logic
-      const resCount = buildingCounts[BuildingType.Residential] || 0;
-      const maxPop = resCount * 50; // 50 people per house max
+          // Evolution logic
+          if (tile.buildingType !== BuildingType.Road && tile.level < 5) {
+            let speed = 2.5; // Base progress per tick
+            
+            // Proximity bonuses
+            const hasNearby = (type: BuildingType, radius: number) => {
+              for (let dy = -radius; dy <= radius; dy++) {
+                for (let dx = -radius; dx <= radius; dx++) {
+                  const ny = y + dy, nx = x + dx;
+                  if (ny >= 0 && ny < GRID_SIZE && nx >= 0 && nx < GRID_SIZE) {
+                    if (gridRef.current[ny][nx].buildingType === type) return true;
+                  }
+                }
+              }
+              return false;
+            };
+
+            if (tile.buildingType === BuildingType.Residential) {
+              if (hasNearby(BuildingType.Commercial, 2)) speed += 2.5;
+              if (hasNearby(BuildingType.Park, 2)) speed += 2.5;
+            } else if (tile.buildingType === BuildingType.Commercial) {
+              if (hasNearby(BuildingType.Residential, 3)) speed += 4;
+            } else if (tile.buildingType === BuildingType.Industrial) {
+              if (hasNearby(BuildingType.Road, 1)) speed += 5;
+            } else if (tile.buildingType === BuildingType.Park) {
+              speed += 1;
+            }
+
+            const newProgress = tile.evolutionProgress + speed;
+            if (newProgress >= 100) {
+              return { ...tile, level: tile.level + 1, evolutionProgress: 0 };
+            }
+            return { ...tile, evolutionProgress: newProgress };
+          }
+        }
+        return tile;
+      }));
+
+      setGrid(evolvedGrid);
 
       // 2. Update Stats
       setStats(prev => {
         let newPop = prev.population + dailyPopGrowth;
         if (newPop > maxPop) newPop = maxPop; // limit
-        if (resCount === 0 && prev.population > 0) newPop = Math.max(0, prev.population - 5); // people leave if no homes
+        if (buildingCounts[BuildingType.Residential] === 0 && prev.population > 0) newPop = Math.max(0, prev.population - 5); 
+
+        const finalIncomeChange = dailyIncome - dailyMaintenance;
+        const finalPopChange = Math.floor(newPop) - prev.population;
 
         const newStats = {
-          money: prev.money + dailyIncome,
-          population: newPop,
+          money: prev.money + finalIncomeChange,
+          population: Math.floor(newPop),
           day: prev.day + 1,
+          dailyChangeMoney: finalIncomeChange,
+          dailyChangePop: finalPopChange,
         };
         
         // 3. Check Goal Completion
@@ -146,6 +225,7 @@ function App() {
 
           if (isMet) {
             setCurrentGoal({ ...goal, completed: true });
+            soundService.playCollect();
           }
         }
 
@@ -155,20 +235,23 @@ function App() {
       // 4. Trigger news
       fetchNews();
 
-    }, TICK_RATE_MS);
+    }, TICK_RATE_MS / gameSpeed);
 
     return () => clearInterval(intervalId);
-  }, [fetchNews, gameStarted]);
+  }, [fetchNews, gameStarted, gameSpeed]);
 
 
   // --- Interaction Logic ---
 
   const handleTileClick = useCallback((x: number, y: number) => {
-    if (!gameStarted) return; // Prevent clicking through start screen
+    if (!gameStarted) return; 
+
+    // Sound for clicking the grid
+    soundService.playClick();
 
     const currentGrid = gridRef.current;
     const currentStats = statsRef.current;
-    const tool = selectedTool; // Capture current tool
+    const tool = selectedTool; 
     
     if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
 
@@ -178,14 +261,15 @@ function App() {
     // Bulldoze logic
     if (tool === BuildingType.None) {
       if (currentTile.buildingType !== BuildingType.None) {
-        const demolishCost = 5;
+        const demolishCost = 10;
         if (currentStats.money >= demolishCost) {
             const newGrid = currentGrid.map(row => [...row]);
-            newGrid[y][x] = { ...currentTile, buildingType: BuildingType.None };
+            newGrid[y][x] = { ...currentTile, buildingType: BuildingType.None, level: 1, evolutionProgress: 0 };
             setGrid(newGrid);
             setStats(prev => ({ ...prev, money: prev.money - demolishCost }));
-            // Sound effect here
+            soundService.playBulldoze();
         } else {
+            soundService.playError();
             addNewsItem({id: Date.now().toString(), text: "Cannot afford demolition costs.", type: 'negative'});
         }
       }
@@ -200,12 +284,18 @@ function App() {
         
         // Place building
         const newGrid = currentGrid.map(row => [...row]);
-        newGrid[y][x] = { ...currentTile, buildingType: tool };
+        newGrid[y][x] = { ...currentTile, buildingType: tool, level: 1, evolutionProgress: 0 };
         setGrid(newGrid);
-        // Sound effect here
+        soundService.playBuild();
       } else {
-        // Not enough money feedback
+        soundService.playError();
         addNewsItem({id: Date.now().toString() + Math.random(), text: `Treasury insufficient for ${buildingConfig.name}.`, type: 'negative'});
+      }
+    } else {
+      // Tile already has something
+      if (currentTile.buildingType !== tool) {
+        addNewsItem({id: Date.now().toString(), text: "Tile is already occupied. Clear it first!", type: 'neutral'});
+        soundService.playError();
       }
     }
   }, [selectedTool, addNewsItem, gameStarted]);
@@ -215,6 +305,7 @@ function App() {
       setStats(prev => ({ ...prev, money: prev.money + currentGoal.reward }));
       addNewsItem({id: Date.now().toString(), text: `Goal achieved! ${currentGoal.reward} deposited to treasury.`, type: 'positive'});
       setCurrentGoal(null);
+      soundService.playCollect();
       fetchNewGoal();
     }
   };
@@ -250,6 +341,9 @@ function App() {
           onClaimReward={handleClaimReward}
           isGeneratingGoal={isGeneratingGoal}
           aiEnabled={aiEnabled}
+          advisorTip={advisorTip}
+          gameSpeed={gameSpeed}
+          onSetGameSpeed={setGameSpeed}
         />
       )}
 

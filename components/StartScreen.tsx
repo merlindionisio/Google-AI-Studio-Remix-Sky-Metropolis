@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import React, { useState } from 'react';
+import { soundService } from '../services/SoundService';
 
 interface StartScreenProps {
   onStart: (aiEnabled: boolean) => void;
@@ -30,11 +31,11 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
             <label className="flex items-center justify-between cursor-pointer group">
                 <div className="flex flex-col gap-1">
                 <span className="font-bold text-base text-slate-200 group-hover:text-white transition-colors flex items-center gap-2">
-                    AI Strategic Advisor
+                    Strategic City Advisor
                     {aiEnabled && <span className="flex h-2 w-2 rounded-full bg-cyan-400 animate-pulse-glow" style={{ boxShadow: '0 0 8px currentColor' }}></span>}
                 </span>
                 <span className="text-[11px] leading-relaxed text-slate-500 group-hover:text-slate-400 transition-colors max-w-[200px]">
-                    Gemini-powered objectives and live metropolitan feed
+                    Procedural objectives and live metropolitan news feed
                 </span>
                 </div>
                 
@@ -51,7 +52,10 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
             </div>
 
             <button 
-            onClick={() => onStart(aiEnabled)}
+            onClick={() => {
+              soundService.playClick();
+              onStart(aiEnabled);
+            }}
             className="w-full py-4 bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-bold rounded-2xl shadow-xl shadow-emerald-900/10 transform transition-all hover:scale-[1.02] active:scale-[0.98] text-sm uppercase tracking-[0.2em]"
             >
             Initiate Project

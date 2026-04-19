@@ -20,6 +20,7 @@ declare global {
 // --- Constants & Helpers ---
 const WORLD_OFFSET = GRID_SIZE / 2 - 0.5;
 const gridToWorld = (x: number, y: number) => [x - WORLD_OFFSET, 0, y - WORLD_OFFSET] as [number, number, number];
+const TINY_SCALE = 0.65; // Make buildings feel smaller relative to the 10-hectare tile
 
 // Deterministic random based on coordinates
 const getHash = (x: number, y: number) => Math.abs(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
@@ -34,28 +35,42 @@ const sphereGeo = new THREE.SphereGeometry(1, 8, 8);
 // --- 1. Advanced Procedural Buildings ---
 
 // FIX: Wrap component in React.memo to ensure TypeScript recognizes it as a component that accepts a 'key' prop.
-const WindowBlock = React.memo(({ position, scale }: { position: [number, number, number], scale: [number, number, number] }) => (
+const WindowBlock = React.memo(({ position, scale, emissive = false }: { position: [number, number, number], scale: [number, number, number], emissive?: boolean }) => (
   <mesh geometry={boxGeo} position={position} scale={scale}>
-    <meshStandardMaterial color="#e0f2fe" emissive="#e0f2fe" emissiveIntensity={0.6} roughness={0} metalness={1} />
+    <meshStandardMaterial 
+      color={emissive ? "#fff7ed" : "#e0f2fe"} 
+      emissive={emissive ? "#fbbf24" : "#e0f2fe"} 
+      emissiveIntensity={emissive ? 1.2 : 0.4} 
+      roughness={0} 
+      metalness={1} 
+    />
   </mesh>
 ));
 
 const SmokeStack = ({ position }: { position: [number, number, number] }) => {
   const ref = useRef<THREE.Group>(null);
+  
+  // Stable random positions for clouds
+  const clouds = useMemo(() => [
+    { x: Math.random() * 0.1, y: 0.0, z: Math.random() * 0.1, id: 0 },
+    { x: Math.random() * 0.1, y: 0.4, z: Math.random() * 0.1, id: 1 },
+    { x: Math.random() * 0.1, y: 0.8, z: Math.random() * 0.1, id: 2 },
+  ], []);
+
   useFrame((state) => {
     if (ref.current) {
       ref.current.children.forEach((child, i) => {
         const cloud = child as THREE.Mesh;
-        cloud.position.y += 0.01 + i * 0.005;
-        cloud.scale.addScalar(0.005);
+        cloud.position.y += 0.008 + i * 0.003;
+        cloud.scale.addScalar(0.003);
         
         const material = cloud.material as THREE.MeshStandardMaterial;
         if (material) {
-          material.opacity -= 0.005;
-          if (cloud.position.y > 1.5) {
+          material.opacity -= 0.004;
+          if (cloud.position.y > 1.2) {
             cloud.position.y = 0;
             cloud.scale.setScalar(0.1 + Math.random() * 0.1);
-            material.opacity = 0.6;
+            material.opacity = 0.25; // More transparent baseline
           }
         }
       });
@@ -64,13 +79,13 @@ const SmokeStack = ({ position }: { position: [number, number, number] }) => {
 
   return (
     <group position={position}>
-      <mesh geometry={cylinderGeo} castShadow receiveShadow position={[0, 0.5, 0]} scale={[0.2, 1, 0.2]}>
-        <meshStandardMaterial color="#4b5563" />
+      <mesh geometry={cylinderGeo} castShadow receiveShadow position={[0, 0.5, 0]} scale={[0.15, 1, 0.15]}>
+        <meshStandardMaterial color="#374151" roughness={0.9} />
       </mesh>
       <group ref={ref} position={[0, 1, 0]}>
-        {[0, 1, 2].map(i => (
-          <mesh key={i} geometry={sphereGeo} position={[Math.random()*0.1, i*0.4, Math.random()*0.1]} scale={0.2}>
-            <meshStandardMaterial color="#d1d5db" transparent opacity={0.6} flatShading />
+        {clouds.map(c => (
+          <mesh key={c.id} geometry={sphereGeo} position={[c.x, c.y, c.z]} scale={0.15}>
+            <meshStandardMaterial color="#9ca3af" transparent opacity={0.25} flatShading />
           </mesh>
         ))}
       </group>
@@ -83,107 +98,237 @@ interface BuildingMeshProps {
   baseColor: string;
   x: number;
   y: number;
+  level?: number;
   opacity?: number;
   transparent?: boolean;
+  isPreview?: boolean;
 }
 
-const ProceduralBuilding = React.memo(({ type, baseColor, x, y, opacity = 1, transparent = false }: BuildingMeshProps) => {
+const LevelIndicator = ({ level }: { level: number }) => {
+  return (
+    <group position={[-0.42, 0.02, 0.42]}>
+      {/* Base track */}
+      <mesh position={[0, 0.1, 0]} scale={[0.02, 0.25, 0.02]}>
+        <boxGeometry />
+        <meshStandardMaterial color="#0f172a" />
+      </mesh>
+      {Array.from({ length: 5 }).map((_, i) => {
+        const isActive = i < level;
+        const isMax = level === 5;
+        return (
+          <mesh key={i} position={[0, i * 0.05, 0]} scale={isActive ? [0.12, 0.025, 0.12] : [0.08, 0.015, 0.08]}>
+            <boxGeometry />
+            <meshStandardMaterial 
+              color={isActive ? (isMax ? "#fbbf24" : "#22d3ee") : "#334155"} 
+              emissive={isActive ? (isMax ? "#fbbf24" : "#22d3ee") : "#000000"}
+              emissiveIntensity={isActive ? 2 : 0}
+              transparent={!isActive}
+              opacity={!isActive ? 0.3 : 1}
+            />
+          </mesh>
+        );
+      })}
+      {/* Pulse rings for high levels */}
+      {level >= 4 && (
+        <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.08, 0.1, 16]} />
+          <meshStandardMaterial color={level === 5 ? "#fbbf24" : "#22d3ee"} transparent opacity={0.5} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const ProceduralBuilding = React.memo(({ type, baseColor, x, y, level = 1, opacity = 1, transparent = false, isPreview = false }: BuildingMeshProps) => {
   const hash = getHash(x, y);
   const variant = Math.floor(hash * 100); // 0-99
   const rotation = Math.floor(hash * 4) * (Math.PI / 2);
+  const groupRef = useRef<THREE.Group>(null);
   
+  // Animation state for pop-in effect
+  const [popScale, setPopScale] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(() => setPopScale(1), 50);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Proximity Transparency Logic
+  const { raycaster } = useThree();
+  const plane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), []);
+  const worldPos = useMemo(() => {
+    const [wx, _, wz] = gridToWorld(x, y);
+    return new THREE.Vector3(wx, 0, wz);
+  }, [x, y]);
+
+  useFrame(() => {
+    if (!groupRef.current || isPreview) return;
+    
+    // Find where the mouse is pointing on the ground plane
+    const intersectPoint = new THREE.Vector3();
+    raycaster.ray.intersectPlane(plane, intersectPoint);
+    
+    const dist = intersectPoint.distanceTo(worldPos);
+    const targetAlpha = dist < 1.8 ? 0.15 : 1.0;
+    
+    // Update all materials in this building instance
+    groupRef.current.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        if (mat) {
+          mat.transparent = true;
+          mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetAlpha, 0.15);
+        }
+      }
+    });
+  });
+
   // Color variation
   const color = useMemo(() => {
     const c = new THREE.Color(baseColor);
-    // Shift hue and lightness slightly based on hash
     c.offsetHSL(hash * 0.1 - 0.05, 0, hash * 0.2 - 0.1);
     return c;
   }, [baseColor, hash]);
 
-  const mainMat = useMemo(() => new THREE.MeshStandardMaterial({ color, flatShading: true, opacity, transparent, roughness: 0.8 }), [color, opacity, transparent]);
-  const accentMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.7), flatShading: true, opacity, transparent }), [color, opacity, transparent]);
-  const roofMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.5).offsetHSL(0,0,-0.1), flatShading: true, opacity, transparent }), [color, opacity, transparent]);
+  const mainMat = useMemo(() => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.8 }), [color]);
+  const accentMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.7), flatShading: true }), [color]);
+  const roofMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.5).offsetHSL(0,0,-0.1), flatShading: true }), [color]);
 
   const commonProps = { castShadow: true, receiveShadow: true };
-
-  // Buildings are built assuming y=0 is ground level within their group
-  // Adjust vertical position to sit on top of ground tile (approx -0.3)
-  const yOffset = -0.3;
+  const yOffset = -0.15;
 
   return (
-    <group rotation={[0, rotation, 0]} position={[0, yOffset, 0]}>
+    <group ref={groupRef} rotation={[0, rotation, 0]} position={[0, yOffset, 0]} scale={popScale * TINY_SCALE} raycast={() => null}>
+      <LevelIndicator level={level} />
       {(() => {
         switch (type) {
           case BuildingType.Residential:
-            if (variant < 33) {
-              // Cozy Cottage
+            if (level === 1) {
               return (
                 <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.3, 0]} scale={[0.7, 0.6, 0.6]} />
-                  <mesh {...commonProps} material={roofMat} geometry={coneGeo} position={[0, 0.75, 0]} scale={[0.6, 0.4, 0.6]} rotation={[0, Math.PI/4, 0]} />
-                  <WindowBlock position={[0.2, 0.3, 0.31]} scale={[0.15, 0.2, 0.05]} />
-                  <WindowBlock position={[-0.2, 0.3, 0.31]} scale={[0.15, 0.2, 0.05]} />
-                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.1, 0.32]} scale={[0.15, 0.2, 0.05]} />
-                </>
-              );
-            } else if (variant < 66) {
-              // Modern Boxy
-              return (
-                <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[-0.1, 0.35, 0]} scale={[0.6, 0.7, 0.8]} />
-                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0.25, 0.25, 0.1]} scale={[0.4, 0.5, 0.6]} />
-                  <WindowBlock position={[-0.1, 0.5, 0.41]} scale={[0.4, 0.2, 0.05]} />
-                </>
-              );
-            } else {
-              // Townhouse
-              return (
-                <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.5, 0]} scale={[0.5, 1, 0.6]} />
-                  <mesh {...commonProps} material={roofMat} geometry={boxGeo} position={[0, 1.05, 0]} scale={[0.55, 0.1, 0.65]} />
-                  <WindowBlock position={[0, 0.7, 0.31]} scale={[0.3, 0.2, 0.05]} />
-                  <WindowBlock position={[0, 0.3, 0.31]} scale={[0.3, 0.2, 0.05]} />
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.25, 0]} scale={[0.6, 0.5, 0.6]} />
+                  <mesh {...commonProps} material={roofMat} geometry={coneGeo} position={[0, 0.65, 0]} scale={[0.6, 0.3, 0.6]} rotation={[0, Math.PI/4, 0]} />
+                  <WindowBlock position={[0.2, 0.25, 0.31]} scale={[0.1, 0.15, 0.05]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.1, 0.32]} scale={[0.12, 0.2, 0.05]} />
                 </>
               );
             }
+            if (level === 2) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.45, 0]} scale={[0.5, 0.9, 0.6]} />
+                  <mesh {...commonProps} material={roofMat} geometry={boxGeo} position={[0, 0.95, 0]} scale={[0.55, 0.1, 0.65]} />
+                  <WindowBlock position={[0, 0.65, 0.31]} scale={[0.3, 0.2, 0.05]} />
+                  <WindowBlock position={[0, 0.25, 0.31]} scale={[0.3, 0.2, 0.05]} />
+                </>
+              );
+            }
+            if (level === 3) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.6, 0]} scale={[0.7, 1.2, 0.7]} />
+                  {[0.3, 0.6, 0.9].map(h => (
+                    <WindowBlock key={h} position={[0, h, 0.36]} scale={[0.5, 0.15, 0.05]} emissive={hash > 0.3} />
+                  ))}
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 1.25, 0]} scale={[0.75, 0.1, 0.75]} />
+                </>
+              );
+            }
+            if (level === 4) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0.1, 0.8, -0.1]} scale={[0.6, 1.6, 0.6]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[-0.2, 0.5, 0.2]} scale={[0.4, 1.0, 0.4]} />
+                  <WindowBlock position={[0.1, 1.2, 0.21]} scale={[0.4, 0.3, 0.05]} emissive />
+                  <WindowBlock position={[0.1, 0.4, 0.21]} scale={[0.4, 0.3, 0.05]} emissive />
+                </>
+              );
+            }
+            if (level >= 5) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 1.25, 0]} scale={[0.6, 2.5, 0.6]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 1.25, 0]} scale={[0.62, 2.4, 0.4]} />
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <WindowBlock key={i} position={[0, 0.3 + i * 0.4, 0.31]} scale={[0.4, 0.2, 0.05]} emissive />
+                  ))}
+                  <mesh {...commonProps} material={roofMat} geometry={cylinderGeo} position={[0, 2.6, 0]} scale={[0.02, 0.4, 0.02]} />
+                </>
+              );
+            }
+            break;
 
           case BuildingType.Commercial:
-            if (variant < 40) {
-              // High-rise
-              const height = 1.5 + hash * 1.5;
+            if (level === 1) {
               return (
-                <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, height/2, 0]} scale={[0.7, height, 0.7]} />
-                  {Array.from({ length: Math.floor(height * 3) }).map((_, i) => (
-                    <WindowBlock key={i} position={[0, 0.2 + i * 0.3, 0]} scale={[0.72, 0.15, 0.72]} />
-                  ))}
-                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, height + 0.1, 0]} scale={[0.5, 0.2, 0.5]} />
-                </>
+                  <>
+                      <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.15, 0]} scale={[0.4, 0.3, 0.4]} />
+                      <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.35, 0]} scale={[0.5, 0.1, 0.5]} />
+                      <WindowBlock position={[0, 0.15, 0.21]} scale={[0.3, 0.1, 0.05]} emissive />
+                  </>
               );
-            } else if (variant < 70) {
-              // Shop
-              return (
-                <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.4, 0]} scale={[0.9, 0.8, 0.8]} />
-                  <WindowBlock position={[0, 0.3, 0.41]} scale={[0.8, 0.4, 0.05]} />
-                  <mesh {...commonProps} material={new THREE.MeshStandardMaterial({ color: hash > 0.5 ? '#ef4444' : '#3b82f6' })} geometry={boxGeo} position={[0, 0.55, 0.5]} scale={[0.9, 0.1, 0.2]} rotation={[Math.PI/6, 0, 0]} />
-                </>
-              );
-            } else {
-              // Corner store
-               return (
-                <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[-0.2, 0.5, -0.2]} scale={[0.5, 1, 0.5]} />
-                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0.1, 0.3, 0.1]} scale={[0.7, 0.6, 0.7]} />
-                  <WindowBlock position={[0.1, 0.3, 0.46]} scale={[0.6, 0.3, 0.05]} />
-                  <mesh {...commonProps} material={new THREE.MeshStandardMaterial({color: '#9ca3af'})} geometry={boxGeo} position={[0.2, 0.65, 0.2]} scale={[0.2, 0.1, 0.2]} />
-                </>
-               )
             }
+            if (level === 2) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.3, 0]} scale={[0.8, 0.6, 0.7]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.05, 0.36]} scale={[0.5, 0.2, 0.05]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.65, 0.2]} scale={[0.85, 0.1, 0.8]} />
+                </>
+              );
+            }
+            if (level === 3) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.6, 0]} scale={[0.7, 1.2, 0.7]} />
+                  <WindowBlock position={[0, 0.4, 0.36]} scale={[0.6, 0.4, 0.05]} emissive />
+                  <WindowBlock position={[0, 0.9, 0.36]} scale={[0.6, 0.4, 0.05]} emissive />
+                </>
+              );
+            }
+            if (level === 4) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.8, 0]} scale={[0.8, 1.6, 0.8]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.1, 0]} scale={[1, 0.2, 1]} />
+                  {Array.from({length: 4}).map((_, i) => (
+                    <WindowBlock key={i} position={[0, 0.4 + i*0.35, 0.41]} scale={[0.7, 0.2, 0.05]} emissive />
+                  ))}
+                </>
+              );
+            }
+            if (level >= 5) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 1.5, 0]} scale={[0.8, 3.0, 0.8]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 1.5, 0]} scale={[0.5, 3.1, 0.5]} />
+                  {Array.from({length: 8}).map((_, i) => (
+                    <WindowBlock key={i} position={[0, 0.3 + i*0.35, 0.41]} scale={[0.6, 0.15, 0.05]} emissive />
+                  ))}
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 3.1, 0]} scale={[0.2, 0.2, 0.2]} />
+                </>
+              );
+            }
+            break;
 
           case BuildingType.Industrial:
-            if (variant < 50) {
-              // Factory
+            if (level === 1) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.2, 0]} scale={[0.5, 0.4, 0.6]} />
+                  <mesh {...commonProps} material={roofMat} geometry={boxGeo} position={[0, 0.45, 0]} scale={[0.55, 0.1, 0.65]} />
+                </>
+              );
+            }
+            if (level === 2) {
+              return (
+                <>
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.35, 0]} scale={[0.8, 0.7, 0.8]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.2, 0.41]} scale={[0.5, 0.4, 0.05]} />
+                </>
+              );
+            }
+            if (level === 3) {
               return (
                 <>
                   <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.4, 0]} scale={[0.9, 0.8, 0.8]} />
@@ -192,50 +337,87 @@ const ProceduralBuilding = React.memo(({ type, baseColor, x, y, opacity = 1, tra
                   <SmokeStack position={[0.3, 0.4, 0.3]} />
                 </>
               );
-            } else {
-              // Warehouse
+            }
+            if (level === 4) {
               return (
                 <>
-                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[-0.2, 0.3, 0]} scale={[0.5, 0.6, 0.9]} />
-                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0.25, 0.4, -0.2]} scale={[0.2, 0.8, 0.2]} />
-                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0.25, 0.4, 0.25]} scale={[0.2, 0.8, 0.2]} />
-                  <mesh {...commonProps} material={new THREE.MeshStandardMaterial({color: '#6b7280'})} geometry={boxGeo} position={[0.25, 0.7, 0]} scale={[0.05, 0.05, 0.5]} />
+                  {/* High-Tech Lab / Modern Building */}
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.45, 0]} scale={[0.9, 0.9, 0.9]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 1.0, 0]} scale={[0.5, 0.2, 0.5]} />
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0, 1.2, 0]} scale={[0.05, 0.3, 0.05]} />
+                  <WindowBlock position={[0, 0.5, 0.46]} scale={[0.7, 0.5, 0.05]} emissive />
+                  {/* Digital cooling pipes */}
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0.4, 0.45, 0]} scale={[0.1, 0.9, 0.1]} />
                 </>
               );
             }
+            if (level >= 5) {
+              return (
+                <>
+                  {/* Mega Corp / AI Nexus - Sustainable Glass & AI theme */}
+                  <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 1, 0]} scale={[0.8, 2, 0.8]} />
+                  <mesh {...commonProps} material={accentMat} geometry={boxGeo} position={[0, 0.1, 0]} scale={[1.1, 0.2, 1.1]} />
+                  {/* Green Roof / Sustainable Solar */}
+                  <mesh {...commonProps} material={roofMat} geometry={boxGeo} position={[0, 2.05, 0]} scale={[0.85, 0.1, 0.85]} />
+                  {/* AI "Core" glow */}
+                  <WindowBlock position={[0, 1, 0.41]} scale={[0.5, 1.2, 0.05]} emissive />
+                  {/* Floating data rings or architectural fins */}
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0.45, 1, 0.45]} scale={[0.05, 2, 0.05]} />
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[-0.45, 1, -0.45]} scale={[0.05, 2, 0.05]} />
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[0.45, 1, -0.45]} scale={[0.05, 2, 0.05]} />
+                  <mesh {...commonProps} material={accentMat} geometry={cylinderGeo} position={[-0.45, 1, 0.45]} scale={[0.05, 2, 0.05]} />
+                  {/* Level 5 represents highly efficient industry, AI-driven and sustainable */}
+                </>
+              );
+            }
+            break;
 
           case BuildingType.Park:
-            const treeCount = 1 + Math.floor(hash * 3);
-            const positions = [[-0.2, -0.2], [0.2, 0.2], [-0.2, 0.2], [0.2, -0.2]];
-            
-            return (
-              <group position={[0, -yOffset - 0.29, 0]}> {/* Adjust park base to sit exactly on top of ground tile */}
-                <mesh receiveShadow rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
-                    <planeGeometry args={[0.9, 0.9]} />
-                    <meshStandardMaterial color="#74c69d" roughness={1} />
-                </mesh>
-                
-                {variant < 30 && (
-                    <group position={[0,0.05,0]}>
-                        <mesh material={new THREE.MeshStandardMaterial({color: '#cbd5e1'})} geometry={cylinderGeo} scale={[0.4, 0.1, 0.4]} castShadow receiveShadow />
-                        <mesh material={new THREE.MeshStandardMaterial({color: '#3b82f6', roughness: 0.1})} geometry={cylinderGeo} position={[0, 0.06, 0]} scale={[0.3, 0.05, 0.3]} />
+            if (level === 1) {
+              return (
+                <group position={[0, -yOffset - 0.29, 0]}>
+                  <mesh geometry={boxGeo} position={[0, 0.1, 0]} scale={[0.3, 0.1, 0.1]} material={accentMat} castShadow />
+                  <mesh geometry={cylinderGeo} position={[0.1, 0.1, 0.2]} scale={[0.05, 0.4, 0.05]} material={new THREE.MeshStandardMaterial({color: '#166534'})} castShadow />
+                </group>
+              );
+            }
+            if (level === 2) {
+                return (
+                    <group position={[0, -yOffset - 0.29, 0]}>
+                        <mesh geometry={boxGeo} position={[-0.2, 0.2, 0]} scale={[0.1, 0.4, 0.1]} material={accentMat} castShadow />
+                        <mesh geometry={boxGeo} position={[0.2, 0.2, 0]} scale={[0.1, 0.4, 0.1]} material={accentMat} castShadow />
+                        <mesh geometry={boxGeo} position={[0, 0.4, 0]} scale={[0.5, 0.05, 0.1]} material={accentMat} castShadow />
                     </group>
-                )}
-
-                {Array.from({length: treeCount}).map((_, i) => {
-                    const pos = positions[i % positions.length];
-                    const scale = 0.5 + getHash(x+i, y-i) * 0.5;
-                    const treeColor = new THREE.Color("#166534").offsetHSL(0, 0, getHash(x,y+i)*0.2);
-                    return (
-                    <group key={i} position={[pos[0], 0, pos[1]]} scale={scale} rotation={[0, getHash(i,x)*Math.PI, 0]}>
-                        <mesh castShadow receiveShadow material={new THREE.MeshStandardMaterial({ color: '#78350f' })} geometry={cylinderGeo} position={[0, 0.15, 0]} scale={[0.1, 0.3, 0.1]} />
-                        <mesh castShadow receiveShadow material={new THREE.MeshStandardMaterial({ color: treeColor, flatShading: true })} geometry={coneGeo} position={[0, 0.4, 0]} scale={[0.4, 0.5, 0.4]} />
-                        <mesh castShadow receiveShadow material={new THREE.MeshStandardMaterial({ color: treeColor, flatShading: true })} geometry={coneGeo} position={[0, 0.65, 0]} scale={[0.3, 0.4, 0.3]} />
-                    </group>
-                    )
-                })}
-              </group>
-            );
+                );
+            }
+            if (level === 3) {
+              return (
+                <group position={[0, -yOffset - 0.29, 0]}>
+                  <mesh geometry={cylinderGeo} position={[0, 0.05, 0]} scale={[0.6, 0.1, 0.6]} material={new THREE.MeshStandardMaterial({color: '#94a3b8'})} castShadow />
+                  <mesh geometry={sphereGeo} position={[0, 0.2, 0]} scale={[0.15, 0.15, 0.15]} material={new THREE.MeshStandardMaterial({color: '#34d399', transparent: true, opacity: 0.7})}/>
+                </group>
+              );
+            }
+            if (level === 4) {
+              return (
+                <group position={[0, -yOffset - 0.29, 0]}>
+                   <mesh geometry={boxGeo} position={[0, 0.01, 0]} scale={[0.9, 0.02, 0.9]} material={new THREE.MeshStandardMaterial({color: '#475569'})} />
+                   <mesh geometry={boxGeo} position={[0, 0.2, 0]} scale={[0.1, 0.4, 0.1]} material={accentMat} castShadow />
+                   <mesh geometry={cylinderGeo} position={[-0.3, 0.2, -0.3]} scale={[0.1, 0.4, 0.1]} material={new THREE.MeshStandardMaterial({color: '#166534'})} castShadow />
+                   <mesh geometry={cylinderGeo} position={[0.3, 0.2, 0.3]} scale={[0.1, 0.4, 0.1]} material={new THREE.MeshStandardMaterial({color: '#166534'})} castShadow />
+                </group>
+              );
+            }
+            if (level >= 5) {
+              return (
+                <group position={[0, -yOffset - 0.29, 0]}>
+                   <mesh geometry={boxGeo} position={[0, 0.01, 0]} scale={[0.9, 0.02, 0.9]} material={new THREE.MeshStandardMaterial({color: '#334155'})} />
+                   <mesh geometry={cylinderGeo} position={[0, 0.3, 0]} scale={[0.2, 0.6, 0.2]} material={accentMat} castShadow />
+                   <mesh geometry={sphereGeo} position={[0, 0.7, 0]} scale={[0.25, 0.25, 0.25]} material={new THREE.MeshStandardMaterial({color: '#f8fafc', emissive: '#f8fafc', emissiveIntensity: 0.5})} castShadow />
+                </group>
+              );
+            }
+            break;
           case BuildingType.Road:
              return null;
           default:
@@ -492,10 +674,12 @@ const PopulationSystem = ({ population, grid }: { population: number, grid: Grid
 // Clouds & Birds
 const Cloud = ({ position, scale, speed }: { position: [number, number, number], scale: number, speed: number }) => {
     const group = useRef<THREE.Group>(null);
+    const [hovered, setHovered] = useState(false);
+    
     useFrame((state, delta) => {
         if (group.current) {
             group.current.position.x += speed * delta;
-            if (group.current.position.x > GRID_SIZE * 1.5) group.current.position.x = -GRID_SIZE * 1.5;
+            if (group.current.position.x > GRID_SIZE * 2) group.current.position.x = -GRID_SIZE * 2;
         }
     });
 
@@ -505,10 +689,22 @@ const Cloud = ({ position, scale, speed }: { position: [number, number, number],
     })), []);
 
     return (
-        <group ref={group} position={position} scale={scale}>
+        <group 
+            ref={group} 
+            position={position} 
+            scale={scale}
+            onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+            onPointerOut={() => setHovered(false)}
+        >
             {bubbles.map((b, i) => (
-                <mesh key={i} geometry={sphereGeo} position={b.pos} scale={b.scale} castShadow>
-                    <meshStandardMaterial color="white" flatShading opacity={0.9} transparent />
+                <mesh key={i} geometry={sphereGeo} position={b.pos} scale={b.scale}>
+                    <meshStandardMaterial 
+                        color="white" 
+                        flatShading 
+                        opacity={hovered ? 0.07 : 0.35} 
+                        transparent 
+                        depthWrite={false} 
+                    />
                 </mesh>
             ))}
         </group>
@@ -520,17 +716,20 @@ const Bird = ({ position, speed, offset }: { position: [number, number, number],
     useFrame((state) => {
         if(ref.current) {
             const time = state.clock.elapsedTime + offset;
-            ref.current.position.x = position[0] + Math.sin(time * speed) * GRID_SIZE;
-            ref.current.position.z = position[1] + Math.cos(time * speed) * GRID_SIZE/2;
+            ref.current.position.x = position[0] + Math.sin(time * speed) * (GRID_SIZE * 0.8);
+            ref.current.position.z = position[1] + Math.cos(time * speed) * (GRID_SIZE * 0.4);
             ref.current.rotation.y = -time * speed + Math.PI;
-            ref.current.scale.y = 1 + Math.sin(time * 15) * 0.3;
+            // Flap animation
+            const flap = Math.sin(time * 15);
+            ref.current.children[0].rotation.z = flap * 0.5;
+            ref.current.children[1].rotation.z = -flap * 0.5;
         }
     });
 
     return (
         <group ref={ref} position={[position[0], position[2], position[1]]}>
-            <mesh geometry={boxGeo} scale={[0.2, 0.05, 0.05]} position={[0.1,0,0]} rotation={[0, Math.PI/4, 0]}><meshBasicMaterial color="#333" /></mesh>
-            <mesh geometry={boxGeo} scale={[0.2, 0.05, 0.05]} position={[-0.1,0,0]} rotation={[0, -Math.PI/4, 0]}><meshBasicMaterial color="#333" /></mesh>
+            <mesh geometry={boxGeo} scale={[0.15, 0.02, 0.05]} position={[0.075,0,0]}><meshBasicMaterial color="#111" /></mesh>
+            <mesh geometry={boxGeo} scale={[0.15, 0.02, 0.05]} position={[-0.075,0,0]}><meshBasicMaterial color="#111" /></mesh>
         </group>
     )
 }
@@ -539,21 +738,22 @@ const EnvironmentEffects = () => {
     return (
         <group raycast={() => null}>
              {/* Clouds */}
-            <Cloud position={[-12, 8, 4]} scale={1.5} speed={0.3} />
-            <Cloud position={[5, 9, -8]} scale={1.2} speed={0.5} />
-            <Cloud position={[15, 7, 10]} scale={1.8} speed={0.2} />
+            <Cloud position={[-15, 8, 4]} scale={1.8} speed={0.4} />
+            <Cloud position={[5, 10, -8]} scale={1.4} speed={0.6} />
+            <Cloud position={[18, 7, 12]} scale={2.2} speed={0.3} />
+            <Cloud position={[-8, 9, -15]} scale={1.6} speed={0.5} />
             
             {/* Birds */}
             <group position={[0, 0, 0]} scale={0.8}>
-                <Bird position={[0, 0, 10]} speed={0.6} offset={0} />
-                <Bird position={[0, 0, 10]} speed={0.6} offset={1.2} />
-                <Bird position={[0, 0, 10]} speed={0.6} offset={2.5} />
+                <Bird position={[0, 0, 10]} speed={0.4} offset={0} />
+                <Bird position={[0, 0, 10]} speed={0.4} offset={1.5} />
+                <Bird position={[0, 0, 10]} speed={0.4} offset={3} />
             </group>
 
             {/* Water */}
-            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.6, 0]} receiveShadow>
-                <planeGeometry args={[GRID_SIZE * 8, GRID_SIZE * 8]} />
-                <meshStandardMaterial color="#0077b6" roughness={0.05} metalness={0.8} opacity={0.6} transparent />
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -2.5, 0]} receiveShadow raycast={() => null}>
+                <planeGeometry args={[GRID_SIZE * 20, GRID_SIZE * 20]} />
+                <meshStandardMaterial color="#083344" roughness={0.1} metalness={0.9} opacity={0.3} transparent />
             </mesh>
         </group>
     )
@@ -610,38 +810,52 @@ interface GroundTileProps {
 // Ground Tile: Handles pointer events and forms base terrain
 const GroundTile = React.memo(({ type, x, y, grid, onHover, onLeave, onClick }: GroundTileProps) => {
   const [wx, _, wz] = gridToWorld(x, y);
+  const [hovered, setHovered] = useState(false);
   
   let color = '#10b981';
   // Base level for tiles, slightly varying
-  let topY = -0.3; 
+  let topY = -0.15; 
   let thickness = 0.5;
   
   if (type === BuildingType.None) {
     const noise = getHash(x, y);
     color = noise > 0.7 ? '#27ae60' : noise > 0.3 ? '#2ecc71' : '#1e924d';
-    topY = -0.3 - noise * 0.1; // Slight height variation for grass
+    topY = -0.15 - noise * 0.1; // Slight height variation for grass
   } else if (type === BuildingType.Road) {
     color = '#2c3e50';
-    topY = -0.29; // slightly higher
+    topY = -0.14; // slightly higher
   } else {
     color = '#ecf0f1'; // concrete base
-    topY = -0.28;
+    topY = -0.13;
   }
 
   const centerY = topY - thickness/2;
 
+  const handlePointerEnter = useCallback((e: any) => {
+    e.stopPropagation();
+    setHovered(true);
+    onHover(x, y);
+  }, [x, y, onHover]);
+
+  const handlePointerOut = useCallback((e: any) => {
+    e.stopPropagation();
+    setHovered(false);
+    onLeave();
+  }, [onLeave]);
+
   return (
     <mesh 
         position={[wx, centerY, wz]} 
+        scale={[1, hovered ? 1.05 : 1, 1]}
         receiveShadow castShadow
-        onPointerEnter={(e) => { e.stopPropagation(); onHover(x, y); }}
-        onPointerOut={(e) => { e.stopPropagation(); onLeave(); }}
+        onPointerEnter={handlePointerEnter}
+        onPointerOut={handlePointerOut}
         onPointerDown={(e) => {
             e.stopPropagation();
             if (e.button === 0) onClick(x, y);
         }}
     >
-      <boxGeometry args={[1, thickness, 1]} />
+      <boxGeometry args={[1.05, thickness, 1.05]} />
       <meshStandardMaterial color={color} flatShading roughness={1} />
       {type === BuildingType.Road && <RoadMarkings x={x} y={y} grid={grid} yOffset={thickness / 2 + 0.001} />}
     </mesh>
@@ -740,6 +954,7 @@ const IsoMap: React.FC<IsoMapProps> = ({ grid, onTileClick, hoveredTool, populat
                         type={tile.buildingType} 
                         baseColor={BUILDINGS[tile.buildingType].color} 
                         x={x} y={y} 
+                        level={tile.level}
                       />
                     )}
                 </group>
@@ -761,6 +976,7 @@ const IsoMap: React.FC<IsoMapProps> = ({ grid, onTileClick, hoveredTool, populat
                     baseColor={previewColor} 
                     x={hoveredTile.x} 
                     y={hoveredTile.y} 
+                    isPreview
                     transparent 
                     opacity={0.7} 
                   />
